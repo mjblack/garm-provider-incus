@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"strings"
 
 	runnerErrors "github.com/cloudbase/garm-provider-common/errors"
 	execution "github.com/cloudbase/garm-provider-common/execution/v0.1.0"
@@ -120,6 +121,9 @@ type InstanceServerInterface interface {
 	GetInstancesFull(api.InstanceType) ([]api.InstanceFull, error)
 	GetImageAliasArchitectures(string, string) (map[string]*api.ImageAliasesEntry, error)
 	GetImage(string) (*api.Image, string, error)
+	UseTarget(string) incus.InstanceServer
+	IsClustered() bool
+	GetClusterGroup(string) (*api.ClusterGroup, string, error)
 }
 
 type Incus struct {
@@ -257,13 +261,19 @@ func (l *Incus) getCreateInstanceArgs(ctx context.Context, bootstrapParams commo
 	return args, nil
 }
 
-func (l *Incus) launchInstance(ctx context.Context, createArgs api.InstancesPost) error {
+func (l *Incus) launchInstance(ctx context.Context, createArgs api.InstancesPost, target string) error {
 	cli, err := l.getCLI(ctx)
 	if err != nil {
 		return errors.Wrap(err, "fetching client")
 	}
+
+	createCli := cli
+	if target != "" {
+		createCli = cli.UseTarget(target)
+	}
+
 	// Get Incus to create the instance (background operation)
-	op, err := cli.CreateInstance(createArgs)
+	op, err := createCli.CreateInstance(createArgs)
 	if err != nil {
 		return errors.Wrap(err, "creating instance")
 	}
@@ -304,7 +314,25 @@ func (l *Incus) CreateInstance(ctx context.Context, bootstrapParams commonParams
 		return commonParams.ProviderInstance{}, errors.Wrap(err, "fetching create args")
 	}
 
-	if err := l.launchInstance(ctx, args); err != nil {
+	target := l.cfg.ClusterGroup
+	if extraSpecs.ClusterGroup != "" {
+		target = extraSpecs.ClusterGroup
+	}
+
+	if target != "" && !strings.HasPrefix(target, "@") {
+		target = "@" + target
+	}
+
+	cli, err := l.getCLI(ctx)
+	if err != nil {
+		return commonParams.ProviderInstance{}, errors.Wrap(err, "fetching client")
+	}
+
+	if err := validateClusterGroup(cli, target); err != nil {
+		return commonParams.ProviderInstance{}, errors.Wrap(err, "validating cluster group")
+	}
+
+	if err := l.launchInstance(ctx, args, target); err != nil {
 		return commonParams.ProviderInstance{}, errors.Wrap(err, "creating instance")
 	}
 

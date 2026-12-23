@@ -17,12 +17,16 @@ package provider
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 
+	runnerErrors "github.com/cloudbase/garm-provider-common/errors"
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 	"github.com/cloudbase/garm-provider-incus/config"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 )
 
 func TestIncusInstanceToAPIInstance(t *testing.T) {
@@ -171,6 +175,49 @@ func TestResolveArchitecture(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "x86_64", got)
 	})
+}
+
+func TestValidateClusterGroup(t *testing.T) {
+	tests := []struct {
+		name       string
+		target     string
+		clustered  bool
+		groupErr   error
+		badRequest bool
+		errString  string
+	}{
+		{name: "empty target skips validation", target: ""},
+		{name: "existing group", target: "@gpu", clustered: true},
+		{name: "server not clustered", target: "@gpu", badRequest: true, errString: "not clustered"},
+		{name: "group not found", target: "@gpu", clustered: true, groupErr: api.StatusErrorf(http.StatusNotFound, "not found"), badRequest: true, errString: `cluster_group "gpu" does not exist`},
+		{name: "other error is wrapped", target: "@gpu", clustered: true, groupErr: api.StatusErrorf(http.StatusInternalServerError, "boom"), errString: "getting cluster group gpu: boom"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := new(MockIncusServer)
+			cli.On("IsClustered").Return(tt.clustered)
+			if tt.groupErr != nil {
+				cli.On("GetClusterGroup", "gpu").Return(nil, "", tt.groupErr)
+			} else {
+				cli.On("GetClusterGroup", "gpu").Return(&api.ClusterGroup{}, "", nil)
+			}
+
+			err := validateClusterGroup(cli, tt.target)
+			if tt.target == "" {
+				cli.AssertNotCalled(t, "IsClustered")
+			}
+			if !tt.clustered {
+				cli.AssertNotCalled(t, "GetClusterGroup", mock.Anything)
+			}
+			if tt.errString == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.errString)
+			assert.Equal(t, tt.badRequest, errors.Is(err, runnerErrors.ErrBadRequest))
+		})
+	}
 }
 
 // TestResolveArchitectureErrors checks that architectures with no Incus

@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	commonParams "github.com/cloudbase/garm-provider-common/params"
+	runnerErrors "github.com/cloudbase/garm-provider-common/errors"
 
 	"github.com/cloudbase/garm-provider-common/util"
 	"github.com/cloudbase/garm-provider-incus/config"
@@ -198,4 +199,22 @@ func generateJSONSchema() *jsonschema.Schema {
 	schema := reflector.Reflect(extraSpecs{})
 
 	return schema
+}
+
+func validateClusterGroup(cli InstanceServerInterface, target string) error {
+	if target == "" {
+		return nil
+	}
+	if !cli.IsClustered() {
+		return runnerErrors.NewBadRequestError("cluster_group %q set but Incus server is not clustered", target)
+	}
+
+	name := strings.TrimPrefix(target, "@")
+	if _, _, err := cli.GetClusterGroup(name); err != nil {
+		if isNotFoundError(err) {
+			return runnerErrors.NewBadRequestError("cluster_group %q does not exist", name)
+		}
+		return errors.Wrapf(err, "getting cluster group %s", name)
+	}
+	return nil
 }
