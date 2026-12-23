@@ -36,6 +36,11 @@ url = ""
 client_certificate = ""
 client_key = ""
 tls_server_certificate = ""
+# cluster_group places new instances in this Incus cluster group, so only its
+# members run runners. The "@" prefix is optional. Requires a clustered Incus
+# server. Pools can override it with the "cluster_group" extra spec. Leave
+# empty to let Incus place instances on any cluster member.
+cluster_group = ""
 [image_remotes]
     # Image remotes are important. These are the default remotes used by lxc. The names
     # of these remotes are important. When specifying an "image" for the pool, that image

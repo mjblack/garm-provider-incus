@@ -29,6 +29,7 @@ type extraSpecs struct {
 	ExtraPackages   []string `json:"extra_packages,omitempty" jsonschema:"description=A list of packages that cloud-init should install on the instance."`
 	DisableUpdates  bool     `json:"disable_updates,omitempty" jsonschema:"description=Whether to disable updates when cloud-init comes online."`
 	EnableBootDebug bool     `json:"enable_boot_debug,omitempty" jsonschema:"description=Allows providers to set the -x flag in the runner install script."`
+	ClusterGroup    string   `json:"cluster_group,omitempty" jsonschema:"description=Incus cluster group to schedule the runner in. Overrides the provider config."`
 	cloudconfig.CloudConfigSpec
 }
 

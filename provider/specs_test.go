@@ -105,6 +105,14 @@ var testCases = []struct {
 		errString: "",
 	},
 	{
+		name:  "specs just with cluster_group",
+		input: json.RawMessage(`{"cluster_group": "gpu"}`),
+		expectedOutput: extraSpecs{
+			ClusterGroup: "gpu",
+		},
+		errString: "",
+	},
+	{
 		name:           "empty specs",
 		input:          json.RawMessage(`{}`),
 		expectedOutput: extraSpecs{},
@@ -151,6 +159,12 @@ var testCases = []struct {
 		input:          json.RawMessage(`{"extra_context": ["key", "value"]}`),
 		expectedOutput: extraSpecs{},
 		errString:      "schema validation failed: [extra_context: Invalid type. Expected: object, given: array]",
+	},
+	{
+		name:           "invalid input for cluster_group - wrong data type",
+		input:          json.RawMessage(`{"cluster_group": true}`),
+		expectedOutput: extraSpecs{},
+		errString:      "schema validation failed: [cluster_group: Invalid type. Expected: string, given: boolean]",
 	},
 	{
 		name:           "invalid input - additional property",

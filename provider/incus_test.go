@@ -17,11 +17,14 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 	"github.com/cloudbase/garm-provider-incus/config"
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -76,6 +79,17 @@ func TestGetProfiles(t *testing.T) {
 	profiles, err := l.getProfiles(ctx, "project")
 	require.NoError(t, err)
 	require.Equal(t, expected, profiles)
+}
+
+// targetedServer stands in for the client returned by UseTarget. Only
+// CreateInstance is implemented; any other call hits the nil embed and panics.
+type targetedServer struct {
+    incus.InstanceServer
+    m *MockIncusServer
+}
+
+func (t *targetedServer) CreateInstance(args api.InstancesPost) (incus.Operation, error) {
+    return t.m.CreateInstance(args)
 }
 
 func TestGetCreateInstanceArgsContainer(t *testing.T) {
@@ -379,8 +393,128 @@ func TestLaunchInstance(t *testing.T) {
 		Timeout: -1,
 	}, "").Return(mockOp, nil)
 
-	err := l.launchInstance(ctx, createArgs)
+	err := l.launchInstance(ctx, createArgs, "")
 	require.NoError(t, err)
+}
+
+func TestLaunchInstanceWithTarget(t *testing.T) {
+    ctx := context.Background()
+    cli := new(MockIncusServer)
+    targeted := new(MockIncusServer)
+    l := &Incus{
+        cfg: &config.Incus{UnixSocket: "/var/run/incus.sock"},
+        cli: cli,
+    }
+    createArgs := api.InstancesPost{Name: "test-instance"}
+
+    mockOp := new(MockOperation)
+    mockOp.On("Wait").Return(nil)
+    cli.On("UseTarget", "@gpu").Return(&targetedServer{m: targeted})
+    targeted.On("CreateInstance", createArgs).Return(mockOp, nil)
+    cli.On("UpdateInstanceState", "test-instance", api.InstanceStatePut{
+        Action:  "start",
+        Timeout: -1,
+    }, "").Return(mockOp, nil)
+
+    err := l.launchInstance(ctx, createArgs, "@gpu")
+    require.NoError(t, err)
+    cli.AssertExpectations(t)
+    targeted.AssertExpectations(t)
+    cli.AssertNotCalled(t, "CreateInstance", mock.Anything)
+}
+
+func TestCreateInstanceClusterGroup(t *testing.T) {
+    ctx := context.Background()
+    DefaultToolFetch = func(_ commonParams.OSType, _ commonParams.OSArch, tools []commonParams.RunnerApplicationDownload) (commonParams.RunnerApplicationDownload, error) {
+        return tools[0], nil
+    }
+    DefaultGetCloudconfig = func(_ commonParams.BootstrapInstance, _ commonParams.RunnerApplicationDownload, _ string) (string, error) {
+        return "#cloud-config", nil
+    }
+
+    tests := []struct {
+        name         string
+        cfgGroup     string
+        extraSpecs   string
+        clustered    bool
+        groupErr     error
+        expectTarget string
+        errString    string
+    }{
+        {name: "provider config group", cfgGroup: "gpu", clustered: true, expectTarget: "@gpu"},
+        {name: "extra specs override provider config", cfgGroup: "gpu", extraSpecs: `{"cluster_group":"arm"}`, clustered: true, expectTarget: "@arm"},
+        {name: "prefixed group is not double prefixed", extraSpecs: `{"cluster_group":"@arm"}`, clustered: true, expectTarget: "@arm"},
+        {name: "server not clustered", cfgGroup: "gpu", errString: "not clustered"},
+        {name: "group does not exist", cfgGroup: "gpu", clustered: true, groupErr: api.StatusErrorf(http.StatusNotFound, "not found"), errString: "does not exist"},
+    }
+
+    for _, tt := range tests {
+        t.Run(tt.name, func(t *testing.T) {
+            cli := new(MockIncusServer)
+            targeted := new(MockIncusServer)
+            l := &Incus{
+                cfg: &config.Incus{
+                    UnixSocket:   "/var/run/incus.sock",
+                    InstanceType: "virtual-machine",
+                    ClusterGroup: tt.cfgGroup,
+                },
+                cli: cli,
+                imageManager: &image{
+                    remotes: map[string]config.IncusImageRemote{"remote1": {Address: "remote1"}},
+                },
+                controllerID: "controller",
+            }
+            params := commonParams.BootstrapInstance{
+                Name: "test-instance",
+                Tools: []commonParams.RunnerApplicationDownload{{
+                    OS:           ptr("linux"),
+                    Architecture: ptr("x86_64"),
+                    DownloadURL:  ptr("https://example.com"),
+                    Filename:     ptr("test-app"),
+                }},
+                Image:  "ubuntu",
+                Flavor: "virtual-machine",
+                PoolID: "default",
+                OSArch: commonParams.Amd64,
+                OSType: commonParams.Linux,
+            }
+            if tt.extraSpecs != "" {
+                params.ExtraSpecs = json.RawMessage(tt.extraSpecs)
+            }
+
+            aliases := map[string]*api.ImageAliasesEntry{"x86_64": {Name: "ubuntu", Type: "virtual-machine"}}
+            mockOp := new(MockOperation)
+            mockOp.On("Wait").Return(nil)
+            cli.On("GetImageAliasArchitectures", config.IncusImageType("virtual-machine").String(), "ubuntu").Return(aliases, nil)
+            cli.On("GetImage", aliases["x86_64"].Target).Return(&api.Image{Fingerprint: "123abc"}, "", nil)
+            cli.On("GetProfileNames").Return([]string{"virtual-machine"}, nil)
+            cli.On("IsClustered").Return(tt.clustered)
+            if tt.groupErr != nil {
+                cli.On("GetClusterGroup", mock.Anything).Return(nil, "", tt.groupErr)
+            } else {
+                cli.On("GetClusterGroup", mock.Anything).Return(&api.ClusterGroup{}, "", nil)
+            }
+            cli.On("UseTarget", tt.expectTarget).Return(&targetedServer{m: targeted})
+            targeted.On("CreateInstance", mock.Anything).Return(mockOp, nil)
+            cli.On("UpdateInstanceState", "test-instance", mock.Anything, "").Return(mockOp, nil)
+            cli.On("GetInstanceFull", "test-instance").Return(&api.InstanceFull{
+                Instance: api.Instance{Name: "test-instance"},
+                State:    &api.InstanceState{Status: "Running"},
+            }, "", nil)
+
+            _, err := l.CreateInstance(ctx, params)
+            if tt.errString != "" {
+                require.Error(t, err)
+                assert.Contains(t, err.Error(), tt.errString)
+                cli.AssertNotCalled(t, "UseTarget", mock.Anything)
+                return
+            }
+            require.NoError(t, err)
+            cli.AssertCalled(t, "UseTarget", tt.expectTarget)
+            targeted.AssertCalled(t, "CreateInstance", mock.Anything)
+            cli.AssertNotCalled(t, "CreateInstance", mock.Anything)
+        })
+    }
 }
 
 func TestCreateInstance(t *testing.T) {

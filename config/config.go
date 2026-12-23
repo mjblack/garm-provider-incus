@@ -126,6 +126,10 @@ type Incus struct {
 	// DHCP pools under high runner churn. 0 (the default) keeps the forced
 	// stop.
 	GracefulStopTimeout int `toml:"graceful_stop_timeout" json:"graceful-stop-timeout"`
+
+	// ClusterGroup specifies the cluster group to target when launching instances.
+	// Empty means Incus picks.
+	ClusterGroup string `toml:"cluster_group" json:"cluster-group"`
 }
 
 func (l *Incus) GetInstanceType() IncusImageType {

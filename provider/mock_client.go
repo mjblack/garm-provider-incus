@@ -74,3 +74,22 @@ func (m *MockIncusServer) GetImage(name string) (image *api.Image, ETag string, 
 	args := m.Called(name)
 	return args.Get(0).(*api.Image), args.String(1), args.Error(2)
 }
+
+func (m *MockIncusServer) IsClustered() bool {
+	args := m.Called()
+	return args.Bool(0)
+}
+
+func (m *MockIncusServer) GetClusterGroup(name string) (*api.ClusterGroup, string, error) {
+	args := m.Called(name)
+	var group *api.ClusterGroup
+	if v := args.Get(0); v != nil {
+		group = v.(*api.ClusterGroup)
+	}
+	return group, args.String(1), args.Error(2)
+}
+
+func (m *MockIncusServer) UseTarget(name string) incus.InstanceServer {
+	args := m.Called(name)
+	return args.Get(0).(incus.InstanceServer)
+}
